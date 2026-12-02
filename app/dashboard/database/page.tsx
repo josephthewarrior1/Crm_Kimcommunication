@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { crmService } from '../../../lib/services/crmService';
 import { Database, DatabaseAnalytics, Company, DatabaseEmail, EventParticipant, FlaggedIdentity } from '../../../lib/types';
@@ -25,6 +25,8 @@ import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ExportConfigModal } from './components/ExportConfigModal';
 import { DatabaseCharts } from './components/DatabaseCharts';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select';
+
+const SEARCH_DELAY_MS = 300;
 
 const EXPORT_COLUMNS = [
   { key: 'groupName', label: 'Nama Group' },
@@ -82,6 +84,7 @@ export default function DatabasesPage() {
   const [databaseSummary, setDatabaseSummary] = useState({ all: 0, clean: 0, dirty: 0 });
   const [destinationCounts, setDestinationCounts] = useState({ company: 0, participant: 0 });
   const destination = searchParams.get('destination') === 'participant' ? 'participant' : 'company';
+  const urlSearch = searchParams.get('search') || '';
   const previousDestination = useRef(destination);
   const [databaseAnalytics, setDatabaseAnalytics] = useState<DatabaseAnalytics | null>(null);
   const [databaseFilterOptions, setDatabaseFilterOptions] = useState<{
@@ -105,8 +108,10 @@ export default function DatabasesPage() {
   const databaseRequest = useRef<AbortController | null>(null);
   const filterOptionsRequest = useRef<AbortController | null>(null);
   const [filterOptionsError, setFilterOptionsError] = useState(false);
-  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('search')?.trim() || '');
-  const [searchInput, setSearchInput] = useState(() => searchParams.get('search') || '');
+  const [searchQuery, setSearchQuery] = useState(() => urlSearch.trim());
+  const [isSearchPending, setSearchPending] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Advanced Filter states
   const [filterCompanyId, setFilterCompanyId] = useState('');
@@ -249,24 +254,40 @@ export default function DatabasesPage() {
     void loadAuxiliaryData();
   }, []);
 
-  useEffect(() => {
-    const searchVal = searchParams.get('search');
-    if (searchVal) {
-      setSearchInput(searchVal);
-      setSearchQuery(searchVal.trim());
-      setCurrentPage(1);
-    }
-  }, [searchParams]);
+  const submitSearch = useCallback((value: string) => {
+    clearTimeout(searchTimer.current);
+    setSearchQuery(value.trim());
+    setSearchPending(false);
+    setCurrentPage(1);
+  }, []);
+
+  const resetSearchInput = useCallback((value: string) => {
+    if (searchInput.current) searchInput.current.value = value;
+    submitSearch(value);
+  }, [submitSearch]);
 
   useEffect(() => {
-    const nextQuery = searchInput.trim();
-    if (nextQuery === searchQuery) return;
-    const timeout = setTimeout(() => {
-      setSearchQuery(nextQuery);
-      setCurrentPage(1);
-    }, 300);
-    return () => clearTimeout(timeout);
-  }, [searchInput, searchQuery]);
+    resetSearchInput(urlSearch);
+  }, [urlSearch, resetSearchInput]);
+
+  useEffect(() => () => clearTimeout(searchTimer.current), []);
+
+  const handleSearchInput = (value: string) => {
+    const nextQuery = value.trim();
+    clearTimeout(searchTimer.current);
+    if (!nextQuery) {
+      submitSearch('');
+      return;
+    }
+
+    const pending = nextQuery !== searchQuery;
+    if (pending !== isSearchPending) setSearchPending(pending);
+    if (!pending) return;
+
+    databaseRequest.current?.abort();
+    filterOptionsRequest.current?.abort();
+    searchTimer.current = setTimeout(() => submitSearch(nextQuery), SEARCH_DELAY_MS);
+  };
 
   async function loadAuxiliaryData() {
     try {
@@ -322,6 +343,7 @@ export default function DatabasesPage() {
   }, [searchQuery, filterGroupId, filterCompanyId, filterBranchId, filterPositionLevel, filterIndustry, filterCity, activeTabFilter, destination, sortBy, sortOrder, currentPage]);
 
   const loadDatabaseFilterOptions = useCallback(async (throwOnError = false) => {
+    if (destination === 'participant') return;
     const requestId = ++filterOptionsRequestId.current;
     filterOptionsRequest.current?.abort();
     const controller = new AbortController();
@@ -485,6 +507,17 @@ export default function DatabasesPage() {
 
   // Dynamic dropdown options based on active filters
   const filteredCompanyOptions = databaseFilterOptions.companies;
+  const companySelectItems = useMemo(() => filteredCompanyOptions.map(company => (
+    <SelectItem key={company.id} value={String(company.id)}>{company.name}</SelectItem>
+  )), [filteredCompanyOptions]);
+  const branchSelectItems = useMemo(() => {
+    const companyNames = new Map(filteredCompanyOptions.map(company => [company.id, company.name]));
+    return databaseFilterOptions.branches.map(branch => (
+      <SelectItem key={branch.id} value={String(branch.id)}>
+        {branch.name}{!filterCompanyId && ` — ${companyNames.get(branch.companyId) || `Company #${branch.companyId}`}`}
+      </SelectItem>
+    ));
+  }, [databaseFilterOptions.branches, filteredCompanyOptions, filterCompanyId]);
   // Keep a selected value visible even when another filter leaves zero matching records.
   const filteredIndustryOptions = Array.from(new Set([
     ...databaseFilterOptions.industries,
@@ -523,13 +556,11 @@ export default function DatabasesPage() {
     setFilterCity(city);
   };
 
-  const isSearchPending = searchInput.trim() !== searchQuery;
   const isSearching = loading || isSearchPending;
-  const isFilterActive = searchInput || filterGroupId || filterCompanyId || filterBranchId || filterPositionLevel || filterIndustry || filterCity || sortBy !== 'id' || sortOrder !== 'asc' || activeTabFilter !== 'all';
+  const isFilterActive = searchQuery || isSearchPending || filterGroupId || filterCompanyId || filterBranchId || filterPositionLevel || filterIndustry || filterCity || sortBy !== 'id' || sortOrder !== 'asc' || activeTabFilter !== 'all';
 
   const handleResetFilters = useCallback(() => {
-    setSearchInput('');
-    setSearchQuery('');
+    resetSearchInput('');
     setFilterGroupId('');
     setFilterCompanyId('');
     setFilterBranchId('');
@@ -540,8 +571,7 @@ export default function DatabasesPage() {
     setSortBy('id');
     setSortOrder('asc');
     setActiveTabFilter('all');
-    setCurrentPage(1);
-  }, []);
+  }, [resetSearchInput]);
 
   const handleDestinationChange = (category: 'company' | 'participant') => {
     if (category === destination) return;
@@ -557,8 +587,7 @@ export default function DatabasesPage() {
       handleResetFilters();
       setDatabases([]);
       setDatabaseAnalytics(null);
-      setSearchInput(searchParams.get('search') || '');
-      setSearchQuery(searchParams.get('search')?.trim() || '');
+      resetSearchInput(urlSearch);
       setSelectedDatabaseIds([]);
       setTempSelectedDbIds([]);
       setExportDatabases([]);
@@ -566,7 +595,7 @@ export default function DatabasesPage() {
     }
     const tab = searchParams.get('tab');
     setActiveTabFilter(tab === 'dirty' ? 'dirty' : tab === 'clean' ? 'clean' : 'all');
-  }, [destination, searchParams, handleResetFilters]);
+  }, [destination, searchParams, urlSearch, handleResetFilters, resetSearchInput]);
 
   const filteredDatabases = databases;
   const currentDatabases = databases;
@@ -593,6 +622,7 @@ export default function DatabasesPage() {
   const listQueryKey = JSON.stringify([searchQuery, filterCompanyId, filterBranchId, filterGroupId, filterPositionLevel, filterIndustry, filterCity, sortBy, sortOrder, activeTabFilter, destination]);
   const previousListQuery = useRef(listQueryKey);
   useEffect(() => {
+    if (isSearchPending) return;
     const queryChanged = previousListQuery.current !== listQueryKey;
     previousListQuery.current = listQueryKey;
     if (queryChanged && currentPage !== 1) {
@@ -604,15 +634,16 @@ export default function DatabasesPage() {
       databaseRequestId.current += 1;
       databaseRequest.current?.abort();
     };
-  }, [currentPage, listQueryKey, loadDatabasePage]);
+  }, [currentPage, isSearchPending, listQueryKey, loadDatabasePage]);
 
   useEffect(() => {
+    if (isSearchPending) return;
     void loadDatabaseFilterOptions();
     return () => {
       filterOptionsRequestId.current += 1;
       filterOptionsRequest.current?.abort();
     };
-  }, [loadDatabaseFilterOptions]);
+  }, [isSearchPending, loadDatabaseFilterOptions]);
 
   // Update table scroll width for top scrollbar sync
   useEffect(() => {
@@ -778,13 +809,15 @@ export default function DatabasesPage() {
               type="search"
               aria-label="Cari database"
               placeholder={destination === 'participant' ? 'Cari nama, email, HP/WhatsApp, atau institusi...' : 'Cari nama, company, cabang, jabatan, atau telepon...'}
-              value={searchInput}
-              onChange={(e) => {
-                setSearchInput(e.target.value);
-                if (!e.target.value.trim()) { setSearchQuery(''); setCurrentPage(1); }
+              ref={searchInput}
+              defaultValue={urlSearch}
+              onChange={e => {
+                if (!(e.nativeEvent as InputEvent).isComposing) handleSearchInput(e.currentTarget.value);
               }}
+              onCompositionStart={() => clearTimeout(searchTimer.current)}
+              onCompositionEnd={e => handleSearchInput(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') { setSearchQuery(searchInput.trim()); setCurrentPage(1); }
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) submitSearch(e.currentTarget.value);
               }}
               className="min-w-0 flex-1 bg-transparent text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
             />
@@ -851,9 +884,7 @@ export default function DatabasesPage() {
               </SelectTrigger>
               <SelectContent side="bottom" sideOffset={4} className="bg-white border border-slate-200 shadow-xl rounded-xl z-50">
                 <SelectItem value="ALL">All Companies</SelectItem>
-                {filteredCompanyOptions.map((c) => (
-                  <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
-                ))}
+                {companySelectItems}
               </SelectContent>
             </Select>
           </div>
@@ -872,11 +903,7 @@ export default function DatabasesPage() {
                 {filterBranchId && !databaseFilterOptions.branches.some(branch => String(branch.id) === filterBranchId) && (
                   <SelectItem value={filterBranchId}>{filterBranchLabel}</SelectItem>
                 )}
-                {databaseFilterOptions.branches.map((branch) => (
-                  <SelectItem key={branch.id} value={String(branch.id)}>
-                    {branch.name}{!filterCompanyId && ` — ${databaseFilterOptions.companies.find(company => company.id === branch.companyId)?.name || `Company #${branch.companyId}`}`}
-                  </SelectItem>
-                ))}
+                {branchSelectItems}
               </SelectContent>
             </Select>
           </div>

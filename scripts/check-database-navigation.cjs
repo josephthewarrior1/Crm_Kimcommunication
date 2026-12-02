@@ -28,7 +28,7 @@ const React = {
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
   useState(initial) { const index = stateIndex++; return [index === 0 && pathname === 'test-page' ? [fixture]
     : initial === true ? false : typeof initial === 'function' ? initial() : initial, value => changes.push(value)]; },
-  useRef: initial => ({ current: initial }), useCallback: fn => fn, useEffect() {}, useLayoutEffect() {},
+  useRef: initial => ({ current: initial }), useCallback: fn => fn, useMemo: fn => fn(), useEffect() {}, useLayoutEffect() {},
 };
 const icon = name => name;
 const generic = new Proxy({}, { get: (_, name) => icon(name) });
@@ -36,7 +36,7 @@ function compile(file) {
   const source = fs.readFileSync(path.join(project, file), 'utf8');
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   assert.equal(ast.parseDiagnostics.length, 0, file + ' must parse');
-  const context = { exports: {}, URLSearchParams, console, require(name) {
+  const context = { exports: {}, URLSearchParams, clearTimeout, console, require(name) {
     if (name === 'react') return React;
     if (name === 'next/navigation') return { useSearchParams: () => new URLSearchParams(query), usePathname: () => pathname,
       useRouter: () => ({ push: (...args) => pushes.push(args), replace() {} }) };
@@ -129,8 +129,9 @@ assert(destinationEffect);
 const resetCalls = [], selectionCalls = [], tabCalls = [];
 const effectContext = { exports: {}, destination: 'participant', previousDestination: { current: 'company' },
   searchParams: new URLSearchParams('destination=participant&search=Uji&tab=dirty'),
+  urlSearch: 'Uji',
   handleResetFilters: () => resetCalls.push('reset'), setDatabases: value => assert.equal(value.length, 0),
-  setDatabaseAnalytics: value => assert.equal(value, null), setSearchInput() {}, setSearchQuery() {},
+  setDatabaseAnalytics: value => assert.equal(value, null), resetSearchInput: value => assert.equal(value, effectContext.urlSearch),
   setSelectedDatabaseIds: value => selectionCalls.push(value.length), setTempSelectedDbIds() {}, setExportDatabases() {},
   setActiveTabFilter: value => tabCalls.push(value),
 };
@@ -140,6 +141,6 @@ vm.runInNewContext(ts.transpileModule('exports.effect = ' + destinationEffect, {
 effectContext.exports.effect();
 assert.equal(resetCalls.length, 1); assert.equal(selectionCalls[0], 0); assert.equal(tabCalls.at(-1), 'dirty');
 effectContext.exports.effect(); assert.equal(resetCalls.length, 1, 'Same destination must not reset local filters');
-effectContext.destination = 'company'; effectContext.searchParams = new URLSearchParams('destination=company');
+effectContext.destination = 'company'; effectContext.searchParams = new URLSearchParams('destination=company'); effectContext.urlSearch = '';
 effectContext.exports.effect(); assert.equal(resetCalls.length, 2); assert.equal(tabCalls.at(-1), 'all');
 console.log('Database navigation passed: shared desktop/mobile submenu, URL/filter navigation, Company/Participant column parity except LinkedIn, campus email and institution display, safe optional names, charts below records.');

@@ -116,8 +116,9 @@ async function checkServiceUrls() {
 function actualPageHarness() {
   const source = fs.readFileSync(path.join(project, 'app/dashboard/database/page.tsx'), 'utf8');
   const parsed = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const callbacks = {}, wanted = ['loadDatabasePage', 'loadDatabaseFilterOptions', 'handleResetFilters', 'handleDestinationChange', 'handleOpenExportConfig'];
-  let categorySection, qualitySection, initialCategory, exportColumns, destinationEffect;
+  const callbacks = {}, wanted = ['loadDatabasePage', 'loadDatabaseFilterOptions', 'handleResetFilters', 'handleDestinationChange', 'handleOpenExportConfig',
+    'handleSearchInput', 'submitSearch', 'resetSearchInput'];
+  let categorySection, qualitySection, initialCategory, exportColumns, destinationEffect, searchEffect, listEffect, filtersEffect, searchField;
   function visit(node) {
     if (ts.isVariableDeclaration(node)) {
       if (node.name.getText(parsed) === 'EXPORT_COLUMNS') exportColumns = node.initializer.getText(parsed);
@@ -132,28 +133,44 @@ function actualPageHarness() {
         initialCategory = `() => (${node.initializer.getText(parsed)})`;
       }
     }
-    if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'useEffect'
-      && node.arguments[0]?.getText(parsed).includes('previousDestination.current')) destinationEffect = node.arguments[0].getText(parsed);
+    if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'useEffect') {
+      const effect = node.arguments[0]?.getText(parsed);
+      if (effect.includes('previousDestination.current')) destinationEffect = effect;
+      if (effect.includes('previousListQuery.current')) listEffect = effect;
+      if (effect.includes('void loadDatabaseFilterOptions()')) filtersEffect = effect;
+      if (node.arguments[1]?.getText(parsed) === '[urlSearch, resetSearchInput]') searchEffect = effect;
+    }
     if (ts.isJsxElement(node)) {
       const label = node.openingElement.attributes.properties.find(attribute => attribute.name?.getText(parsed) === 'aria-label');
       if (node.openingElement.tagName.getText(parsed) === 'section' && label?.initializer?.text === 'Jenis database') categorySection = node.getText(parsed);
       if (node.openingElement.tagName.getText(parsed) === 'div' && node.children.filter(ts.isJsxElement).every(child => child.openingElement.tagName.getText(parsed) === 'button')
         && node.getText(parsed).includes('Database Bersih (') && node.getText(parsed).includes('Database Kotor (')) qualitySection = node.getText(parsed);
     }
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(parsed) === 'input'
+      && node.attributes.properties.some(attribute => attribute.name?.getText(parsed) === 'aria-label'
+        && attribute.initializer?.text === 'Cari database')) searchField = node.getText(parsed);
     ts.forEachChild(node, visit);
   }
   visit(parsed);
   assert.equal(Object.keys(callbacks).length, wanted.length, 'Real page callbacks must be found');
-  assert(categorySection && qualitySection && initialCategory && destinationEffect, 'Real category/quality controls and URL synchronization must be found');
+  assert(categorySection && qualitySection && initialCategory && destinationEffect && searchEffect && listEffect && filtersEffect && searchField,
+    'Real category/quality controls, URL synchronization and search request effects must be found');
   const calls = [], updates = [], navigations = [];
+  const timers = new Map();
+  let now = 0, timerId = 0;
   const personalItems = [{ id: 2, firstName: 'Student', emails: [address('student@gmail.com')] }];
   const corporateItems = [{ id: 1, firstName: 'Professional', emails: [address('alex@company.example', true)] }];
-  const sandbox = { AbortController,
+  const sandbox = { AbortController, SEARCH_DELAY_MS: 300,
+    setTimeout(callback, delay) { timers.set(++timerId, { due: now + delay, callback }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
     searchParams: new URLSearchParams(), destination: 'company', destinationCounts: { company: 1200, participant: 3 },
-    previousDestination: { current: 'company' }, router: { push: (...args) => navigations.push(args) },
+    previousDestination: { current: 'company' }, previousListQuery: { current: 'Previous company' },
+    router: { push: (...args) => navigations.push(args) },
     databaseSummary: { all: 1200, clean: 1100, dirty: 100 },
     databaseRequestId: { current: 0 }, databaseRequest: { current: null }, filterOptionsRequestId: { current: 0 }, filterOptionsRequest: { current: null },
-    searchInput: 'Previous company', searchQuery: 'Previous company', filterCompanyId: '17', filterGroupId: '7', filterBranchId: '9', filterBranchLabel: 'Previous office',
+    searchInput: { current: { value: 'Previous company' } }, searchTimer: { current: undefined },
+    urlSearch: '', searchQuery: 'Previous company', isSearchPending: false, listQueryKey: 'Previous company',
+    filterCompanyId: '17', filterGroupId: '7', filterBranchId: '9', filterBranchLabel: 'Previous office',
     filterPositionLevel: 'Manager', filterIndustry: 'Manufacturing', filterCity: 'Jakarta', activeTabFilter: 'dirty',
     sortBy: 'firstName', sortOrder: 'desc', currentPage: 7, itemsPerPage: 10,
     selectedDatabaseIds: [1, 9], tempSelectedDbIds: [1], exportDatabases: corporateItems, selectedColumns: ['companyName'],
@@ -172,18 +189,18 @@ function actualPageHarness() {
     },
   };
   for (const setter of ['setLoading', 'setDatabases', 'setServerTotalItems', 'setServerTotalPages', 'setDatabaseSummary', 'setDestinationCounts', 'setDatabaseAnalytics',
-    'setFilterOptionsError', 'setDatabaseFilterOptions', 'setSearchInput', 'setSearchQuery', 'setFilterGroupId', 'setFilterCompanyId', 'setFilterBranchId', 'setFilterBranchLabel',
+    'setFilterOptionsError', 'setDatabaseFilterOptions', 'setSearchPending', 'setSearchQuery', 'setFilterGroupId', 'setFilterCompanyId', 'setFilterBranchId', 'setFilterBranchLabel',
     'setFilterPositionLevel', 'setFilterIndustry', 'setFilterCity', 'setSortBy', 'setSortOrder', 'setActiveTabFilter', 'setCurrentPage',
     'setSelectedDatabaseIds', 'setTempSelectedDbIds', 'setExportDatabases', 'setSelectedColumns', 'setDestination', 'setIsExportConfigModalOpen']) {
     const state = setter[3].toLowerCase() + setter.slice(4);
     sandbox[setter] = value => { sandbox[state] = value; updates.push(setter); if (state === 'databases') sandbox.filteredDatabases = value; };
   }
   const code = `const EXPORT_COLUMNS = ${exportColumns};\n` + Object.entries(callbacks).map(([name, expression]) => `const ${name} = ${expression};`).join('\n')
-    + `\nexports.callbacks = { ${wanted.join(', ')} };\nexports.renderCategories = () => (${categorySection});\nexports.renderQuality = () => (${qualitySection});\nexports.initialCategory = ${initialCategory};\nexports.synchronizeDestination = ${destinationEffect};`;
+    + `\nexports.callbacks = { ${wanted.join(', ')} };\nexports.renderCategories = () => (${categorySection});\nexports.renderQuality = () => (${qualitySection});\nexports.initialCategory = ${initialCategory};\nexports.synchronizeDestination = ${destinationEffect};\nexports.synchronizeSearch = ${searchEffect};\nexports.loadList = ${listEffect};\nexports.loadFilters = ${filtersEffect};\nexports.renderSearchField = () => (${searchField});`;
   const evaluated = evaluate(code, sandbox);
   // Keep state setters and extracted closures on the same VM global object.
-  for (const setter of Object.keys(sandbox).filter(name => name.startsWith('set'))) {
-    const state = setter[3].toLowerCase() + setter.slice(4);
+  for (const setter of Object.keys(sandbox).filter(name => name.startsWith('set') && name !== 'setTimeout')) {
+    const state = setter === 'setSearchPending' ? 'isSearchPending' : setter[3].toLowerCase() + setter.slice(4);
     evaluated[setter] = value => { evaluated[state] = value; updates.push(setter); if (state === 'databases') evaluated.filteredDatabases = value; };
   }
   return { state: evaluated, callbacks: evaluated.exports.callbacks, calls, updates, renderCategories: evaluated.exports.renderCategories,
@@ -194,7 +211,30 @@ function actualPageHarness() {
       assert.equal(options.scroll, false);
       evaluated.searchParams = new URL(href, 'http://fixture.invalid').searchParams;
       evaluated.destination = evaluated.exports.initialCategory();
+      evaluated.urlSearch = evaluated.searchParams.get('search') || '';
       evaluated.exports.synchronizeDestination();
+    },
+    type(value, isComposing = false) {
+      evaluated.searchInput.current.value = value;
+      evaluated.exports.renderSearchField().props.onChange({ currentTarget: evaluated.searchInput.current, nativeEvent: { isComposing } });
+    },
+    inputProps: () => evaluated.exports.renderSearchField().props,
+    advance(ms) {
+      now += ms;
+      for (const [id, timer] of timers) {
+        if (timer.due > now) continue;
+        timers.delete(id);
+        timer.callback();
+      }
+    },
+    runSearchEffects() {
+      evaluated.listQueryKey = evaluated.searchQuery;
+      evaluated.exports.loadList();
+      evaluated.exports.loadFilters();
+    },
+    searchFromUrl(value) {
+      evaluated.urlSearch = value;
+      evaluated.exports.synchronizeSearch();
     } };
 }
 
@@ -213,7 +253,8 @@ async function checkPageFlow() {
   assert.equal(page.state.destination, 'company', 'Destination follows the URL, not a separate local state');
   page.navigate();
   assert.equal(page.state.destination, 'participant');
-  for (const field of ['searchInput', 'searchQuery', 'filterGroupId', 'filterCompanyId', 'filterBranchId', 'filterBranchLabel', 'filterPositionLevel', 'filterIndustry', 'filterCity']) assert.equal(page.state[field], '', field);
+  assert.equal(page.state.searchInput.current.value, '');
+  for (const field of ['searchQuery', 'filterGroupId', 'filterCompanyId', 'filterBranchId', 'filterBranchLabel', 'filterPositionLevel', 'filterIndustry', 'filterCity']) assert.equal(page.state[field], '', field);
   for (const field of ['selectedDatabaseIds', 'tempSelectedDbIds', 'exportDatabases']) assert.deepEqual(plain(page.state[field]), [], field);
   assert.equal(page.state.currentPage, 1);
   assert.equal(page.state.activeTabFilter, 'all');
@@ -222,7 +263,7 @@ async function checkPageFlow() {
   await page.callbacks.loadDatabasePage();
   await page.callbacks.loadDatabaseFilterOptions();
   await page.callbacks.handleOpenExportConfig();
-  assert.deepEqual(page.calls.map(call => call.operation), ['list', 'facets', 'export']);
+  assert.deepEqual(page.calls.map(call => call.operation), ['list', 'export']);
   for (const call of page.calls) {
     assert.equal(call.params.destination, 'participant', call.operation);
     assert.equal(call.params.tab, 'all', call.operation);
@@ -248,10 +289,10 @@ async function checkPageFlow() {
   await page.callbacks.loadDatabasePage();
   assert.equal(page.calls.at(-1).params.tab, 'clean');
   assert.equal(page.calls.at(-1).params.destination, 'participant');
-  page.state.searchInput = 'Keep current personal search';
+  page.state.searchInput.current.value = 'Keep current personal search';
   const previousUpdates = page.updates.length;
   personalButton().props.onClick();
-  assert.equal(page.state.searchInput, 'Keep current personal search');
+  assert.equal(page.state.searchInput.current.value, 'Keep current personal search');
   assert.equal(page.updates.length, previousUpdates, 'Clicking the selected category must not reset the current view');
   nodes(page.renderCategories()).find(node => node.type === 'button' && content(node).startsWith('Database Perusahaan')).props.onClick();
   page.navigate();
@@ -265,9 +306,60 @@ async function checkPageFlow() {
   assert.equal(participantExportColumns.length, 19, 'Nineteen fields plus the automatic No column');
 }
 
+function checkSearchBurst() {
+  const page = actualPageHarness();
+  page.runSearchEffects();
+  const previousRequests = [...page.calls];
+  page.type('Ka');
+  assert(previousRequests.every(call => call.signal.aborted), 'Typing cancels in-flight list and filters before debounce');
+  page.runSearchEffects();
+  page.advance(200);
+  page.type('Kam');
+  page.type('Kampus');
+  page.runSearchEffects();
+  page.advance(299);
+  assert.equal(page.calls.length, 2, 'Typing does not issue requests until the pause');
+  assert.deepEqual(page.updates.filter(update => update.startsWith('setSearch')), ['setSearchPending']);
+  page.advance(1);
+  assert.equal(page.state.currentPage, 1, 'A settled search returns to page one');
+  page.runSearchEffects();
+  assert.deepEqual(page.calls.slice(-2).map(call => call.params.search), ['Kampus', 'Kampus']);
+
+  const committedRequests = page.calls.slice(-2);
+  page.type('Kampus lain');
+  assert(committedRequests.every(call => call.signal.aborted));
+  page.runSearchEffects();
+  page.type('Kampus');
+  page.runSearchEffects();
+  assert.equal(page.calls.length, 6, 'Reverting the draft re-issues both cancelled requests for the committed term');
+  assert.deepEqual(page.calls.slice(-2).map(call => call.params.search), ['Kampus', 'Kampus']);
+  page.advance(300);
+  assert.equal(page.state.searchQuery, 'Kampus');
+
+  const field = page.inputProps();
+  page.type('Old draft');
+  field.onCompositionStart();
+  page.type('学', true);
+  field.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, currentTarget: page.state.searchInput.current });
+  page.advance(300);
+  assert.equal(page.state.searchQuery, 'Kampus', 'IME composition does not submit an intermediate term');
+  field.onCompositionEnd({ currentTarget: page.state.searchInput.current });
+  field.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, currentTarget: page.state.searchInput.current });
+  assert.equal(page.state.searchQuery, '学', 'Enter commits the completed text immediately');
+
+  page.type('stale');
+  page.searchFromUrl('Nusa Putra');
+  assert.equal(page.state.searchInput.current.value, 'Nusa Putra');
+  page.searchFromUrl('');
+  page.advance(300);
+  assert.equal(page.state.searchInput.current.value, '');
+  assert.equal(page.state.searchQuery, '', 'Back to a URL without search clears the input and cancels the old draft');
+}
+
 (async () => {
   checkClassification();
   await checkServiceUrls();
   await checkPageFlow();
-  console.log('Database email category checks passed: actual helpers, API URLs, scoped page queries/counts, rendered tabs, and category reset.');
+  checkSearchBurst();
+  console.log('Database checks passed: email rules, scoped requests, category and URL reset, immediate abort, debounced typing and reverting a pending search.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
