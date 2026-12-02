@@ -1,11 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { AlertCircle, ArrowUpRight, Briefcase, Building2, CalendarDays, CheckCircle2, ChevronDown, Clock, FileText, Loader2, Mail, MapPin, Phone, RefreshCw, User, Users } from 'lucide-react';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../../../../components/ui/dialog';
-import { Database, DatabaseEmail, EventParticipant, Company } from '../../../../lib/types';
+import { Database, DatabaseEmail, DatabaseInstitution, EventParticipant } from '../../../../lib/types';
 import { checkDatabaseCompleteness, getStoredEmailIssue } from '../utils/validationHelper';
 import { isValidContactEmail } from '../utils/emailCategory';
 import { getContactOffice, getContactOrganization } from '../../../../lib/utils/companyBranch';
 import { getStatusLabel } from '../../events/utils/statusHelper';
+import { DatabaseInstitutionPanel } from './DatabaseInstitutionPanel';
 
 interface DatabaseDetailModalProps {
   viewDestination?: 'company' | 'participant';
@@ -16,7 +17,8 @@ interface DatabaseDetailModalProps {
   loadingEmails: boolean;
   events: EventParticipant[];
   loadingEvents: boolean;
-  companies: Company[];
+  canEditInstitution: boolean;
+  onInstitutionChange: (id: number, institution: DatabaseInstitution) => void;
   emailsError?: string;
   eventsError?: string;
   onRetry?: () => void;
@@ -59,7 +61,7 @@ function LoadError({ message, onRetry }: { message: string; onRetry?: () => void
 export const DatabaseDetailModal: React.FC<DatabaseDetailModalProps> = props =>
   props.isOpen && props.database ? <DatabaseDetailContent key={props.database.id} {...props} /> : null;
 
-function DatabaseDetailContent({ isOpen, onClose, database, emails, loadingEmails, events, loadingEvents, emailsError, eventsError, onRetry, viewDestination }: DatabaseDetailModalProps) {
+function DatabaseDetailContent({ isOpen, onClose, database, emails, loadingEmails, events, loadingEvents, emailsError, eventsError, onRetry, viewDestination, canEditInstitution, onInstitutionChange }: DatabaseDetailModalProps) {
   const [activeTab, setActiveTab] = useState('profile');
   const openerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -75,7 +77,7 @@ function DatabaseDetailContent({ isOpen, onClose, database, emails, loadingEmail
   const databaseType = ({ partner_it: 'Partner IT', partner_marketing: 'Partner marketing', end_user: 'End user', unknown: 'Belum ditentukan' } as Record<string, string>)[database.databaseType] || database.databaseType?.replace(/_/g, ' ');
   const tabs = [
     { id: 'profile', label: 'Profil kontak', icon: User },
-    { id: 'company', label: 'Company & kantor', icon: Building2 },
+    { id: 'company', label: isParticipant ? 'Instansi' : 'Company & kantor', icon: Building2 },
     { id: 'events', label: 'Riwayat event', icon: CalendarDays },
   ];
   const selectTab = (id: string) => { setActiveTab(id); if (contentRef.current) contentRef.current.scrollTop = 0; };
@@ -153,17 +155,20 @@ function DatabaseDetailContent({ isOpen, onClose, database, emails, loadingEmail
             </div>
           </div>}
 
-          {activeTab === 'company' && isParticipant && <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
-            <h3 className="mb-5 text-sm font-semibold text-slate-900">Company & kantor peserta</h3>
-            <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-              <Field label="Nama Group/Holding Company">{organization.groupName}</Field><Field label="Nama Brand">{organization.brandName}</Field>
-              <Field label="Company Name">{organization.companyName}</Field><Field label="Industry">{organization.industry}</Field>
-              <Field label="Company Size (Revenue)">{organization.sizeRevenue}</Field><Field label="Company Size (Employee)">{organization.sizeEmployee}</Field>
-              <Field label="Address">{organization.address}</Field><Field label="Office Phone">{organization.officePhone}</Field>
-              <Field label="Cabang/Kantor">{organization.branchName}</Field><Field label="Postal Code">{organization.postalCode}</Field>
-              <Field label="Company Website">{website ? <a href={website} target="_blank" rel="noreferrer" className="break-all text-blue-700 hover:underline">{organization.website}</a> : organization.website}</Field>
-            </dl>
-          </section>}
+          {activeTab === 'company' && isParticipant && <div className="space-y-5">
+            <DatabaseInstitutionPanel database={database} canEdit={canEditInstitution} onChange={onInstitutionChange} />
+            <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+              <h3 className="mb-5 text-sm font-semibold text-slate-900">Instansi dan cabang peserta</h3>
+              <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+                <Field label="Nama Group/Holding Company">{organization.groupName}</Field><Field label="Nama Brand">{organization.brandName}</Field>
+                <Field label="Company Name">{organization.companyName}</Field><Field label="Industry">{organization.industry}</Field>
+                <Field label="Company Size (Revenue)">{organization.sizeRevenue}</Field><Field label="Company Size (Employee)">{organization.sizeEmployee}</Field>
+                <Field label="Address">{organization.address}</Field><Field label="Office Phone">{organization.officePhone}</Field>
+                <Field label="Cabang/Kantor">{organization.branchName}</Field><Field label="Postal Code">{organization.postalCode}</Field>
+                <Field label="Company Website">{website ? <a href={website} target="_blank" rel="noreferrer" className="break-all text-blue-700 hover:underline">{organization.website}</a> : organization.website}</Field>
+              </dl>
+            </section>
+          </div>}
           {activeTab === 'company' && !isParticipant && <div className="grid items-start gap-5 md:grid-cols-2">
             <div className="min-w-0 space-y-5">
               <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">

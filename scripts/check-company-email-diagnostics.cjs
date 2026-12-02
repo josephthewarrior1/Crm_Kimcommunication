@@ -29,6 +29,7 @@ const { DatabaseDetailModal } = compile('app/dashboard/database/components/Datab
   if (name.endsWith('/emailCategory')) return category;
   if (name.endsWith('/companyBranch')) return office;
   if (name.endsWith('/statusHelper')) return statuses;
+  if (name === './DatabaseInstitutionPanel') return { DatabaseInstitutionPanel: () => null };
   return fail(name);
 });
 const companyEmail = (email, id = 1) => ({ id, email, emailType: 'company', isCorporate: true, isPrimary: id === 1 });
@@ -37,7 +38,8 @@ const contact = emails => ({ id: 1, databaseDestination: 'company', salutation: 
   company: { name: 'Example Company', group: { name: 'Example Holding' }, brandName: 'Example Brand', industry: 'Technology',
     address: 'Example Address', officePhone: '021123456', city: 'Jakarta', website: 'https://example.test' } });
 const render = database => renderToStaticMarkup(React.createElement(DatabaseDetailModal, {
-  isOpen: true, onClose() {}, database, emails: database.emails, loadingEmails: false, events: [], loadingEvents: false, companies: [],
+  isOpen: true, onClose() {}, database, emails: database.emails, loadingEmails: false, events: [], loadingEvents: false,
+  canEditInstitution: false, onInstitutionChange() {},
 }));
 const plain = value => JSON.parse(JSON.stringify(value));
 

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, ArrowUpRight, Building2, FolderTree, Globe, Loader2, MapPin, Phone, RefreshCw, Search, Server, Users } from 'lucide-react';
+import Link from 'next/link';
+import { AlertCircle, ArrowRight, ArrowUpRight, Building2, FolderTree, Globe, GraduationCap, Loader2, MapPin, Phone, RefreshCw, Search, Server, Users } from 'lucide-react';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../../../../components/ui/dialog';
-import { Company, CompanyBranch, Database } from '../../../../lib/types';
+import { Company, CompanyBranch, Database, RelatedCompanyParticipantsResponse } from '../../../../lib/types';
+import { crmService } from '../../../../lib/services/crmService';
 import { formatCompanyName } from '../../../../lib/utils/companyName';
 import { CompanyBranchesPanel } from './CompanyBranchesPanel';
 
@@ -13,7 +15,6 @@ interface CompanyDetailModalProps {
   contactsLoading?: boolean;
   contactsError?: boolean;
   onRetryContacts?: () => void;
-  onGoToEmployeeDetails: (fullName: string) => void;
 }
 
 function DataPoint({ label, children }: { label: string; children?: React.ReactNode }) {
@@ -44,8 +45,9 @@ function websiteUrl(value?: string) {
 export const CompanyDetailModal: React.FC<CompanyDetailModalProps> = props =>
   props.isOpen ? <CompanyDetailContent key={props.company.id} {...props} /> : null;
 
-function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoading = false, contactsError = false, onRetryContacts, onGoToEmployeeDetails }: CompanyDetailModalProps) {
+function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoading = false, contactsError = false, onRetryContacts }: CompanyDetailModalProps) {
   const [activeTab, setActiveTab] = useState('profile');
+  const [showParticipants, setShowParticipants] = useState(false);
   const [branches, setBranches] = useState<CompanyBranch[] | null>(null);
   const [branchFilter, setBranchFilter] = useState('all');
   const [contactSearch, setContactSearch] = useState('');
@@ -69,9 +71,11 @@ function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoa
     { id: 'profile', label: 'Profil company', icon: Building2 },
     { id: 'branches', label: 'Cabang & kantor', icon: MapPin },
     { id: 'contacts', label: 'Kontak', icon: Users },
+    { id: 'participants', label: 'Peserta Terkait', icon: GraduationCap },
   ];
   const selectTab = (id: string) => {
     setActiveTab(id);
+    if (id === 'participants') setShowParticipants(true);
     if (contentRef.current) contentRef.current.scrollTop = 0;
   };
 
@@ -181,7 +185,7 @@ function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoa
 
           <div role="tabpanel" id="company-detail-contacts-panel" aria-labelledby="company-detail-contacts-tab" hidden={activeTab !== 'contacts'} tabIndex={0} className="outline-offset-4 focus-visible:outline-blue-600">
             <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-              <div><h3 className="text-sm font-semibold text-slate-900">Kontak perusahaan</h3><p className="mt-1.5 text-xs leading-5 text-slate-500">Kontak aktif yang terhubung ke company dan setiap cabangnya.</p></div>
+              <div><h3 className="text-sm font-semibold text-slate-900">Kontak</h3><p className="mt-1.5 text-xs leading-5 text-slate-500">Kontak aktif dari organisasi ini dan cabangnya.</p></div>
               {!contactsLoading && !contactsError && <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs tabular-nums text-slate-600">{filteredContacts.length} dari {contacts.length} kontak</span>}
             </div>
             <div className="mb-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_230px]">
@@ -229,13 +233,16 @@ function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoa
                       </dl>
                       <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
                         <p className="flex min-w-0 items-center gap-1.5 text-xs text-slate-500"><MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span className="break-words">{branchName || 'Tanpa cabang'}</span></p>
-                        <button type="button" aria-label={`Lihat kontak ${fullName}`} onClick={() => onGoToEmployeeDetails(fullName)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50 focus-visible:outline-blue-600">Lihat kontak<ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                        <Link href={`/dashboard/database?destination=company&profileId=${contact.id}`} aria-label={`Lihat kontak ${fullName}, ID ${contact.id}`} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50 focus-visible:outline-blue-600">Lihat kontak<ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></Link>
                       </div>
                     </article>
                   );
                 })}
               </div>
             )}
+          </div>
+          <div role="tabpanel" id="company-detail-participants-panel" aria-labelledby="company-detail-participants-tab" hidden={activeTab !== 'participants'} tabIndex={0} className="outline-offset-4 focus-visible:outline-blue-600">
+            {showParticipants && <RelatedParticipants companyId={company.id} />}
           </div>
         </div>
 
@@ -244,5 +251,56 @@ function CompanyDetailContent({ isOpen, onClose, company, databases, contactsLoa
         </footer>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RelatedParticipants({ companyId }: { companyId: number }) {
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<RelatedCompanyParticipantsResponse>();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    crmService.getRelatedCompanyParticipants(companyId, page, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setResult(data); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [companyId, page, retry]);
+
+  if (failed) return (
+    <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
+      Peserta terkait gagal dimuat.
+      <button type="button" className="ml-2 font-semibold underline" onClick={() => { setFailed(false); setRetry(value => value + 1); }}>Coba lagi</button>
+    </div>
+  );
+  if (result?.page !== page) return <p role="status" className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-16 text-sm text-slate-500"><Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-blue-600" />Memuat peserta terkait...</p>;
+  if (!result.total) return <p className="rounded-xl border border-dashed border-slate-300 bg-white px-5 py-14 text-center text-sm text-slate-500">Belum ada profil peserta yang tertaut ke instansi ini.</p>;
+
+  return (
+    <section className="space-y-4">
+      <p className="text-sm text-slate-600">{result.total.toLocaleString('id-ID')} peserta tertaut</p>
+      <ul className="grid gap-3 md:grid-cols-2">
+        {result.items.map(person => {
+          const name = [person.firstName, person.lastName].filter(Boolean).join(' ') || 'Peserta tanpa nama';
+          return (
+            <li key={person.id} className="flex flex-col rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+              <h3 className="text-sm font-semibold text-slate-900">{name}</h3>
+              <p className="mt-1 text-xs text-slate-500">{[person.institutionName, `ID ${person.id}`].filter(Boolean).join(' · ')}</p>
+              <dl className="my-4 grid grid-cols-2 gap-4">
+                <DataPoint label="Jabatan">{person.jobTitle}</DataPoint>
+                <DataPoint label="Position level">{person.positionLevel}</DataPoint>
+              </dl>
+              <Link href={`/dashboard/database?destination=participant&profileId=${person.id}`} aria-label={`Lihat profil ${name}, ID ${person.id}`} className="mt-auto inline-flex items-center gap-1.5 self-start rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50 focus-visible:outline-blue-600">Lihat profil<ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></Link>
+            </li>
+          );
+        })}
+      </ul>
+      {result.totalPages > 1 && <nav aria-label="Halaman peserta terkait" className="flex items-center justify-between gap-2 text-xs text-slate-600">
+        <button type="button" disabled={page === 1} onClick={() => setPage(page - 1)} className="rounded-md border border-slate-200 bg-white px-3 py-2 font-medium disabled:opacity-50">Sebelumnya</button>
+        <span>Halaman {page} dari {result.totalPages}</span>
+        <button type="button" disabled={page >= result.totalPages} onClick={() => setPage(page + 1)} className="rounded-md border border-slate-200 bg-white px-3 py-2 font-medium disabled:opacity-50">Berikutnya</button>
+      </nav>}
+    </section>
   );
 }

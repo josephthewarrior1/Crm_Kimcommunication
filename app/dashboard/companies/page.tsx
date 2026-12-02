@@ -6,7 +6,7 @@ import { Company, Group, Database } from '../../../lib/types';
 import { Building2, Search, Plus, Loader2, Globe, Phone, MapPin, Edit2, Trash2, Users, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../../../lib/context/AuthContext';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { AddCompanyModal } from './components/AddCompanyModal';
 import { EditCompanyModal } from './components/EditCompanyModal';
 import { DeleteCompanyConfirmModal } from './components/DeleteCompanyConfirmModal';
@@ -17,7 +17,6 @@ import { normalizePhone } from '../database/utils/phoneHelper';
 export default function CompaniesPage() {
   const { isAdmin, isManager, isUser } = useAuth();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [detailDatabases, setDetailDatabases] = useState<Database[]>([]);
@@ -116,6 +115,7 @@ export default function CompaniesPage() {
     try {
       const databasesData = await crmService.exportDatabases({
         companyId: String(company.id),
+        destination: 'company',
         tab: 'all'
       }, controller.signal);
       if (controller.signal.aborted) return;
@@ -374,7 +374,7 @@ export default function CompaniesPage() {
                       )}
                     </td>
                     <td className="py-4 px-6 align-middle">
-                      <p className="text-sm font-bold text-slate-900 group-hover/row:text-blue-600 transition-colors">{formatCompanyName(c.name)}</p>
+                      <button type="button" className="text-left text-sm font-bold text-slate-900 group-hover/row:text-blue-600 transition-colors focus-visible:outline-blue-600" onClick={event => { event.stopPropagation(); void openCompanyDetail(c); }}>{formatCompanyName(c.name)}</button>
                     </td>
                     <td className="py-4 px-6 text-sm align-middle">
                       <span className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 bg-slate-50 px-3 text-xs font-bold leading-none text-slate-700 shadow-sm">
@@ -572,9 +572,6 @@ export default function CompaniesPage() {
           contactsLoading={contactsLoading}
           contactsError={contactsError}
           onRetryContacts={() => void openCompanyDetail(detailCompany)}
-          onGoToEmployeeDetails={(fullName) => {
-            router.push(`/dashboard/database?search=${encodeURIComponent(fullName)}`);
-          }}
         />
       )}
     </div>

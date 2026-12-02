@@ -257,7 +257,7 @@ export const EditDatabaseModal: React.FC<EditDatabaseModalProps> = ({
         database.id,
         {
           databaseDestination: destination,
-          institutionName: institutionName.trim(),
+          ...(database.institutionCompanyId == null ? { institutionName: institutionName.trim() } : {}),
           participantCategory,
           ...(isPersonalProfile ? Object.fromEntries(participantOrganizationFields.map(([key]) => [key, organization[key].trim()])) : {}),
           salutation,
@@ -323,7 +323,8 @@ export const EditDatabaseModal: React.FC<EditDatabaseModalProps> = ({
           <p className="text-xs leading-5 text-slate-500">Profil Perusahaan dan Peserta disimpan terpisah. Email atau HP yang sama di database lain tidak mengubah profil ini.</p>
           {isPersonalProfile && <div className="grid gap-4 md:grid-cols-2">
             <label className="text-sm font-semibold text-slate-700">Company Name / Sekolah/Kampus/Instansi
-              <input placeholder="Nama sekolah, kampus, atau instansi (opsional)" maxLength={255} value={institutionName} onChange={event => setInstitutionName(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-normal" />
+              <input placeholder="Nama sekolah, kampus, atau instansi (opsional)" maxLength={255} value={institutionName} readOnly={database.institutionCompanyId != null} onChange={event => setInstitutionName(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-normal" />
+              {database.institutionCompanyId != null && <span className="mt-1 block text-xs font-normal text-slate-500">Nama mengikuti master Companies. Kelola tautan dari tab Instansi di detail profil.</span>}
             </label>
             {participantOrganizationFields.map(([key, label, maxLength]) => <label key={key} className="text-sm font-semibold text-slate-700">{label}
               <input aria-label={label} maxLength={maxLength} value={organization[key]} onChange={event => setOrganization(previous => ({ ...previous, [key]: event.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-normal" />

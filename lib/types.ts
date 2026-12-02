@@ -59,6 +59,20 @@ export interface CompanyListResponse {
   totalPages: number;
 }
 
+export interface RelatedCompanyParticipantsResponse {
+  items: Array<{
+    id: number;
+    firstName: string | null;
+    lastName: string | null;
+    institutionName: string | null;
+    jobTitle: string | null;
+    positionLevel: string | null;
+  }>;
+  page: number;
+  total: number;
+  totalPages: number;
+}
+
 export interface CompanyBranch {
   id: number;
   companyId: number;
@@ -154,11 +168,17 @@ export interface IndustrySummaryResponse {
 
 export type DatabaseDestination = 'company' | 'participant' | 'both';
 
+export interface DatabaseInstitution {
+  institutionCompanyId: number | null;
+  institutionName: string | null;
+}
+
 export interface Database {
   id: number;
   databaseDestination?: DatabaseDestination;
   participantCategory?: string;
   institutionName?: string;
+  readonly institutionCompanyId?: number | null;
   organizationGroupName?: string;
   organizationBrandName?: string;
   organizationAddress?: string;

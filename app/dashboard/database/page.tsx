@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { crmService } from '../../../lib/services/crmService';
-import { Database, DatabaseAnalytics, Company, DatabaseEmail, EventParticipant, FlaggedIdentity } from '../../../lib/types';
+import { Database, DatabaseAnalytics, Company, DatabaseEmail, DatabaseInstitution, EventParticipant, FlaggedIdentity } from '../../../lib/types';
 import { Users, Search, Plus, ExternalLink, Building2, Download, Calendar, MoreVertical, ShieldAlert, AlertCircle, Edit2, Trash2, Upload, CheckCircle, Loader2, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, Mail } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../../../lib/context/AuthContext';
@@ -84,6 +84,9 @@ export default function DatabasesPage() {
   const [databaseSummary, setDatabaseSummary] = useState({ all: 0, clean: 0, dirty: 0 });
   const [destinationCounts, setDestinationCounts] = useState({ company: 0, participant: 0 });
   const destination = searchParams.get('destination') === 'participant' ? 'participant' : 'company';
+  const profileParam = searchParams.get('profileId');
+  const profileId = profileParam && /^[1-9]\d*$/.test(profileParam) ? Number(profileParam) : NaN;
+  const profileRouteKey = profileParam === null ? null : `${destination}:${profileParam}`;
   const urlSearch = searchParams.get('search') || '';
   const previousDestination = useRef(destination);
   const [databaseAnalytics, setDatabaseAnalytics] = useState<DatabaseAnalytics | null>(null);
@@ -237,6 +240,8 @@ export default function DatabasesPage() {
 
   // Focus detail state
   const [detailDatabase, setDetailDatabase] = useState<Database | null>(null);
+  const [detailRouteKey, setDetailRouteKey] = useState<string | null>(null);
+  const [failedProfileRoute, setFailedProfileRoute] = useState<string | null>(null);
   const [detailDatabaseEmails, setDetailEmails] = useState<DatabaseEmail[]>([]);
   const [loadingDetailDatabaseEmails, setLoadingDetailEmails] = useState(false);
   const [detailEvents, setDetailEvents] = useState<EventParticipant[]>([]);
@@ -445,12 +450,13 @@ export default function DatabasesPage() {
     setIsDeleteConfirmOpen(true);
   };
 
-  const handleOpenDetailModal = async (database: Database) => {
+  const handleOpenDetailModal = useCallback(async (database: Database, routeKey: string | null = null) => {
     detailRequest.current?.abort();
     const controller = new AbortController();
     detailRequest.current = controller;
     const isCurrent = () => !controller.signal.aborted && detailRequest.current === controller;
     setDetailDatabase(database);
+    setDetailRouteKey(routeKey);
     setIsDetailModalOpen(true);
     setDetailEmails([]);
     setDetailEvents([]);
@@ -468,9 +474,9 @@ export default function DatabasesPage() {
         .catch(() => { if (isCurrent()) setDetailEventsError('Riwayat event gagal dimuat. Silakan coba lagi.'); })
         .finally(() => { if (isCurrent()) setLoadingDetailEvents(false); }),
     ]);
-  };
+  }, []);
 
-  const handleCloseDetailModal = () => {
+  const closeDetail = useCallback(() => {
     detailRequest.current?.abort();
     detailRequest.current = null;
     setIsDetailModalOpen(false);
@@ -481,6 +487,42 @@ export default function DatabasesPage() {
     setDetailEventsError('');
     setLoadingDetailEmails(false);
     setLoadingDetailEvents(false);
+  }, []);
+
+  useEffect(() => {
+    if (!Number.isSafeInteger(profileId)) return;
+    const controller = new AbortController();
+    crmService.getDatabaseById(profileId, controller.signal)
+      .then(database => {
+        if (controller.signal.aborted) return;
+        if (database?.id !== profileId || (database.databaseDestination ?? 'company') !== destination) {
+          setFailedProfileRoute(profileRouteKey);
+          return;
+        }
+        void handleOpenDetailModal(database, profileRouteKey);
+      })
+      .catch(() => { if (!controller.signal.aborted) setFailedProfileRoute(profileRouteKey); });
+    return () => {
+      controller.abort();
+      closeDetail();
+      setFailedProfileRoute(null);
+    };
+  }, [closeDetail, destination, handleOpenDetailModal, profileId, profileRouteKey]);
+
+  const handleCloseDetailModal = () => {
+    closeDetail();
+    if (profileRouteKey === null) return;
+    const query = new URLSearchParams(searchParams.toString());
+    query.delete('profileId');
+    const suffix = query.toString();
+    router.replace(`/dashboard/database${suffix ? `?${suffix}` : ''}`, { scroll: false });
+  };
+
+  const handleInstitutionChange = (id: number, institution: DatabaseInstitution) => {
+    const updated = { institutionCompanyId: institution.institutionCompanyId, institutionName: institution.institutionName ?? undefined };
+    setDetailDatabase(current => current?.id === id ? { ...current, ...updated } : current);
+    setDatabases(current => current.map(database => database.id === id ? { ...database, ...updated } : database));
+    void loadDatabasePage();
   };
 
   const handleOpenEmailModal = async (database: Database) => {
@@ -579,6 +621,7 @@ export default function DatabasesPage() {
     query.set('destination', category);
     query.delete('search');
     query.delete('tab');
+    query.delete('profileId');
     router.push(`/dashboard/database?${query.toString()}`, { scroll: false });
   };
 
@@ -598,6 +641,7 @@ export default function DatabasesPage() {
   }, [destination, searchParams, urlSearch, handleResetFilters, resetSearchInput]);
 
   const filteredDatabases = databases;
+  const showDetailModal = isDetailModalOpen && detailRouteKey === profileRouteKey;
   const currentDatabases = databases;
   const isAllSelected = currentDatabases.length > 0 && currentDatabases.every(d => selectedDatabaseIds.includes(d.id));
 
@@ -1550,10 +1594,17 @@ export default function DatabasesPage() {
         <div className="mt-4"><DatabaseCharts data={databaseAnalytics} loading={loading} onRetry={() => void loadDatabasePage()} /></div>
       </details>
       </div>
-      {/* View Database Detail Modal */}
+      {profileRouteKey && !showDetailModal && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+          {!Number.isSafeInteger(profileId) || failedProfileRoute === profileRouteKey
+            ? <p role="alert" className="text-red-700">Profil tidak tersedia di database ini.</p>
+            : <p role="status" className="text-slate-600">Memuat profil...</p>}
+          <button type="button" onClick={handleCloseDetailModal} className="font-semibold text-blue-700 hover:underline">Tutup tautan profil</button>
+        </div>
+      )}
       <DatabaseDetailModal
         viewDestination={destination}
-        isOpen={isDetailModalOpen}
+        isOpen={showDetailModal}
         onClose={handleCloseDetailModal}
         database={detailDatabase!}
         emails={detailDatabaseEmails}
@@ -1562,8 +1613,9 @@ export default function DatabasesPage() {
         loadingEvents={loadingDetailEvents}
         emailsError={detailEmailsError}
         eventsError={detailEventsError}
-        onRetry={() => { if (detailDatabase) void handleOpenDetailModal(detailDatabase); }}
-        companies={modalCompanies}
+        onRetry={() => { if (detailDatabase) void handleOpenDetailModal(detailDatabase, detailRouteKey); }}
+        canEditInstitution={isAdmin || isManager}
+        onInstitutionChange={handleInstitutionChange}
       />
 
       {/* Add Database Modal */}

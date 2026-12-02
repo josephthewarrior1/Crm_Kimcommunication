@@ -7,11 +7,13 @@ import {
   CompanyBranch,
   CompanyFilterOptionsResponse,
   CompanyListResponse,
+  RelatedCompanyParticipantsResponse,
   DashboardSummaryResponse,
   IndustrySummaryResponse,
   DatabaseUploadTarget,
   DatabaseUploadTargetsResponse,
   Database,
+  DatabaseInstitution,
   DatabaseImportResult,
   DatabaseExportResponse,
   DatabaseFilterOptionsResponse,
@@ -180,7 +182,7 @@ export class CrmService extends ApiService {
     sortOrder?: 'asc' | 'desc';
     page?: number;
     size?: number;
-  }): Promise<CompanyListResponse> {
+  }, signal?: AbortSignal): Promise<CompanyListResponse> {
     const searchParams = new URLSearchParams();
     if (params?.search) searchParams.set('search', params.search);
     if (params?.groupId) searchParams.set('groupId', params.groupId);
@@ -190,11 +192,15 @@ export class CrmService extends ApiService {
     if (params?.page) searchParams.set('page', String(params.page));
     if (params?.size) searchParams.set('size', String(params.size));
     const query = searchParams.toString();
-    return this.get<CompanyListResponse>(`/api/companies/list${query ? `?${query}` : ''}`);
+    return this.get<CompanyListResponse>(`/api/companies/list${query ? `?${query}` : ''}`, { signal });
   }
 
   async getCompanyFilterOptions(): Promise<CompanyFilterOptionsResponse> {
     return this.get<CompanyFilterOptionsResponse>('/api/companies/filter-options');
+  }
+
+  async getRelatedCompanyParticipants(companyId: number, page: number, signal?: AbortSignal): Promise<RelatedCompanyParticipantsResponse> {
+    return this.get<RelatedCompanyParticipantsResponse>(`/api/companies/${companyId}/participants?page=${page}&size=10`, { signal });
   }
 
   async createCompany(company: Partial<Company>, groupId?: number): Promise<Company> {
@@ -230,6 +236,17 @@ export class CrmService extends ApiService {
   // --- DATABASES ---
   async getDatabases(): Promise<Database[]> {
     return this.get<Database[]>('/api/databases');
+  }
+
+  async getDatabaseById(id: number, signal?: AbortSignal): Promise<Database> {
+    return this.get<Database>(`/api/databases/${id}`, { signal });
+  }
+
+  async setDatabaseInstitution(id: number, companyId: number | null, preservePreviousName = false): Promise<DatabaseInstitution> {
+    return this.put<DatabaseInstitution>(`/api/databases/${id}/institution`, {
+      companyId,
+      ...(companyId !== null && preservePreviousName ? { preservePreviousName: true } : {}),
+    });
   }
 
   async getDatabasesList(params?: {

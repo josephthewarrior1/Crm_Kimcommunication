@@ -118,10 +118,13 @@ assert.deepEqual(headerLabels(nodes(participantTable).find(node => node.type ===
   ['Actions', '', 'No', 'Nama Group/Holding Company', 'Nama Brand', 'Company Name', 'Salutation', 'First Name', 'Last Name', 'Position', 'Division', 'Jobtitle', 'Address', 'Office Phone', 'Mobile Phone', 'Personal Email Address', 'Industry', 'Company Size (Revenue)', 'Company Size (Employee)', 'Cabang/Kantor', 'Postal Code', 'Company Website'], 'Student data columns match the requested twenty-column order');
 assert(headerLabels(companyHead).includes('Company Email Address') && headerLabels(companyHead).includes('City'), 'Company columns remain unchanged');
 
-let destinationEffect;
+let destinationEffect, profileEffect;
 function findEffect(node) {
-  if (ts.isCallExpression(node) && node.expression.getText(page.ast) === 'useEffect'
-    && node.arguments[0]?.getText(page.ast).includes('previousDestination.current')) destinationEffect = node.arguments[0].getText(page.ast);
+  if (ts.isCallExpression(node) && node.expression.getText(page.ast) === 'useEffect') {
+    const callback = node.arguments[0]?.getText(page.ast);
+    if (callback?.includes('previousDestination.current')) destinationEffect = callback;
+    if (callback?.includes('crmService.getDatabaseById')) profileEffect = callback;
+  }
   ts.forEachChild(node, findEffect);
 }
 findEffect(page.ast);
@@ -143,4 +146,108 @@ assert.equal(resetCalls.length, 1); assert.equal(selectionCalls[0], 0); assert.e
 effectContext.exports.effect(); assert.equal(resetCalls.length, 1, 'Same destination must not reset local filters');
 effectContext.destination = 'company'; effectContext.searchParams = new URLSearchParams('destination=company'); effectContext.urlSearch = '';
 effectContext.exports.effect(); assert.equal(resetCalls.length, 2); assert.equal(tabCalls.at(-1), 'all');
-console.log('Database navigation passed: shared desktop/mobile submenu, URL/filter navigation, Company/Participant column parity except LinkedIn, campus email and institution display, safe optional names, charts below records.');
+query = 'destination=participant&profileId=1e6'; stateIndex = 0;
+assert(text(page.component()).includes('Profil tidak tersedia di database ini.'));
+query = 'destination=company&profileId=41'; stateIndex = 0;
+assert(text(page.component()).includes('Memuat profil...'));
+assert(profileEffect, 'Profile links must use the detail endpoint');
+const profileScript = ts.transpileModule('exports.effect = ' + profileEffect, {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 },
+}).outputText;
+
+async function checkProfileRoute(profileId, destination, response, expected, aborted = false) {
+  const calls = [];
+  let signal, resolveLookup;
+  const route = destination + ':' + profileId;
+  const context = { exports: {}, AbortController, profileId, destination, profileRouteKey: route,
+    crmService: { getDatabaseById(id, requestSignal) {
+      assert.equal(id, profileId);
+      signal = requestSignal;
+      calls.push('lookup');
+      return new Promise(resolve => { resolveLookup = resolve; });
+    } },
+    handleOpenDetailModal(database, routeKey) {
+      assert.equal(database, response); assert.equal(routeKey, route); calls.push('open');
+    },
+    setFailedProfileRoute(key) { if (key !== null) { assert.equal(key, route); calls.push('failed'); } },
+    closeDetail() {},
+  };
+  vm.runInNewContext(profileScript, context);
+  const cleanup = context.exports.effect();
+  if (aborted) cleanup();
+  resolveLookup?.(response);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, expected);
+  if (aborted) assert(signal.aborted, 'An obsolete profile lookup is cancelled');
+}
+
+async function checkInstitutionHistoryOptIn() {
+  const panelPath = 'app/dashboard/database/components/DatabaseInstitutionPanel.tsx';
+  const panel = ts.createSourceFile(panelPath, fs.readFileSync(path.join(project, panelPath), 'utf8'),
+    ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const servicePath = 'lib/services/crmService.ts';
+  const service = ts.createSourceFile(servicePath, fs.readFileSync(path.join(project, servicePath), 'utf8'),
+    ts.ScriptTarget.Latest, true);
+  function find(source, predicate) {
+    function visit(node) {
+      return predicate(node) ? node : ts.forEachChild(node, visit);
+    }
+    const node = visit(source);
+    assert(node);
+    return node;
+  }
+  const defaultOption = find(panel, node => ts.isVariableDeclaration(node)
+    && node.name.getText(panel).includes('[preservePreviousName, setPreservePreviousName]'));
+  assert.equal(defaultOption.initializer.getText(panel), 'useState(false)');
+  const eligible = find(panel, node => ts.isVariableDeclaration(node) && node.name.getText(panel) === 'canPreservePreviousName');
+  const handler = find(panel, node => ts.isFunctionDeclaration(node) && node.name?.text === 'changeInstitution');
+  const search = find(panel, node => ts.isFunctionDeclaration(node) && node.name?.text === 'runSearch');
+  const request = find(service, node => ts.isMethodDeclaration(node) && node.name.getText(service) === 'setDatabaseInstitution');
+  const script = ts.transpileModule(`
+    exports.changeInstitution = ${handler.getText(panel)};
+    exports.runSearch = ${search.getText(panel)};
+    exports.eligible = database => ${eligible.initializer.getText(panel)};
+    exports.api = ({ ${request.getText(service)} }).setDatabaseInstitution;
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const calls = [];
+  const context = { exports: {}, window: { confirm: () => true },
+    setSaving() {}, setSaveError(message) { assert.equal(message, ''); },
+    setSearchInput() {}, setSearch() {}, setOptions() {}, setFailed() {}, onChange() {},
+    setPreservePreviousName(value) { context.preservePreviousName = value; },
+    crmService: { async setDatabaseInstitution(...args) {
+      return context.exports.api.call({ put(url, body) {
+        calls.push([url, JSON.parse(JSON.stringify(body))]);
+        return { institutionName: 'Master Campus' };
+      } }, ...args);
+    } },
+  };
+  vm.runInNewContext(script, context);
+  const existingName = { id: 41, institutionName: 'Old Campus' };
+  for (const [database, optIn, companyId, expected] of [
+    [existingName, false, 3, { companyId: 3 }],
+    [existingName, true, 3, { companyId: 3, preservePreviousName: true }],
+    [{ id: 41, institutionName: '  ' }, true, 3, { companyId: 3 }],
+    [{ ...existingName, institutionCompanyId: 2 }, true, 3, { companyId: 3 }],
+    [{ ...existingName, institutionCompanyId: 2 }, true, null, { companyId: null }],
+  ]) {
+    context.database = database;
+    context.preservePreviousName = optIn;
+    context.canPreservePreviousName = context.exports.eligible(database);
+    await context.exports.changeInstitution(companyId, 'Master Campus');
+    assert.deepEqual(calls.pop(), ['/api/databases/41/institution', expected]);
+  }
+  context.preservePreviousName = true;
+  context.exports.runSearch('Other campus');
+  assert.equal(context.preservePreviousName, false, 'A fresh result set requires a fresh opt-in');
+}
+
+(async () => {
+  const participant = { id: 41, databaseDestination: 'participant' };
+  await checkProfileRoute(41, 'participant', participant, ['lookup', 'open']);
+  await checkProfileRoute(41, 'company', participant, ['lookup', 'failed']);
+  await checkProfileRoute(42, 'participant', participant, ['lookup', 'failed']);
+  await checkProfileRoute(NaN, 'participant', participant, []);
+  await checkProfileRoute(41, 'participant', participant, ['lookup'], true);
+  await checkInstitutionHistoryOptIn();
+  console.log('Database navigation passed: scoped profile IDs, stale-request cancellation, explicit institution history opt-in, filters, and database tables.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
